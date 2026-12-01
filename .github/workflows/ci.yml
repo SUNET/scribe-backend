@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      API_DATABASE_URL: postgresql+psycopg2://user:password@localhost/db
+      API_PREFIX: /api/v1
+      API_FILE_STORAGE_DIR: /tmp/storage
+      API_SECRET_KEY: testsecret
+      API_CLIENT_VERIFICATION_ENABLED: "False"
+      API_PRIVATE_KEY_PASSWORD: test123
+      OIDC_CLIENT_ID: test
+      OIDC_CLIENT_SECRET: test-secret
+      OIDC_METADATA_URL: http://localhost:9000/.well-known/openid-configuration
+      OIDC_SCOPE: openid,profile,email
+      OIDC_REFRESH_URI: http://localhost:9000/token
+      OIDC_REDIRECT_URI: http://localhost:8000/api/auth
+      OIDC_FRONTEND_URI: http://localhost:8888
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Create storage directory
+        run: mkdir -p /tmp/storage
+
+      - name: Create database
+        run: uv run init_db.py
+
+      - name: Initialize database
+        run: uv run alembic upgrade head
+
+      - name: Start backend server
+        run: |
+          uv run uvicorn app:app --host 0.0.0.0 --port 8000 &
+          sleep 5
+          for i in {1..30}; do
+            if curl -s http://localhost:8000/api/v1/healthcheck > /dev/null; then
+              echo "Backend is ready"
+              break
+            fi
+            echo "Waiting for backend... ($i/30)"
+            sleep 2
+          done
+
+      - name: Run tests
+        run: uv run pytest -v
+
+  build-and-push:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set short SHA
+        run: echo "SHORT_SHA=$(echo $GITHUB_SHA | cut -c1-7)" >> $GITHUB_ENV
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build app
+        run: |
+          docker build \
+            -t ghcr.io/sunet/scribe-backend:${SHORT_SHA} \
+            -t ghcr.io/sunet/scribe-backend:latest \
+            .
+
+      - name: Push images
+        run: |
+          docker push ghcr.io/sunet/scribe-backend:${SHORT_SHA}
+          docker push ghcr.io/sunet/scribe-backend:latest
