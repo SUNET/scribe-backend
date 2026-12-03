@@ -80,3 +80,63 @@ def test_string_encryption_decryption_bytes():
     decrypted_message = utils.crypto.decrypt_string(private_key, encrypted_message)
 
     assert original_message == bytes(decrypted_message, "utf-8")
+
+
+def _legacy_pem(private_key, password: bytes) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+
+    return private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.BestAvailableEncryption(password),
+    )
+
+
+def test_private_key_is_written_as_pkcs8():
+    private_key, _ = utils.crypto.generate_rsa_keypair(2048)
+    pem = utils.crypto.serialize_private_key_to_pem(private_key, b"pw")
+
+    assert b"BEGIN ENCRYPTED PRIVATE KEY" in pem
+    assert not utils.crypto.is_legacy_private_key_pem(pem)
+
+
+def test_load_private_key_upgrades_legacy_key(monkeypatch):
+    import asyncio
+    import db.user
+
+    private_key, _ = utils.crypto.generate_rsa_keypair(2048)
+    old = _legacy_pem(private_key, b"pw")
+    assert utils.crypto.is_legacy_private_key_pem(old)
+
+    saved = {}
+
+    async def fake_upgrade(user_id, old_pem, new_pem):
+        saved.update(user_id=user_id, old=old_pem, new=new_pem)
+        return True
+
+    monkeypatch.setattr(db.user, "user_private_key_upgrade", fake_upgrade)
+
+    # Without a user_id nothing is saved.
+    asyncio.run(utils.crypto.load_private_key(old, b"pw"))
+    assert not saved
+
+    # A wrong password saves nothing.
+    try:
+        asyncio.run(utils.crypto.load_private_key(old, b"bad", user_id="u1"))
+    except ValueError:
+        pass
+    assert not saved
+
+    key = asyncio.run(utils.crypto.load_private_key(old, b"pw", user_id="u1"))
+    assert key.private_numbers() == private_key.private_numbers()
+    assert saved["user_id"] == "u1"
+    assert saved["old"] == old.decode()
+    assert "BEGIN ENCRYPTED PRIVATE KEY" in saved["new"]
+    reopened = utils.crypto.deserialize_private_key_from_pem(saved["new"], b"pw")
+    assert reopened.private_numbers() == private_key.private_numbers()
+
+    # A key already in PKCS#8 is left alone.
+    saved.clear()
+    current = utils.crypto.serialize_private_key_to_pem(private_key, b"pw")
+    asyncio.run(utils.crypto.load_private_key(current, b"pw", user_id="u1"))
+    assert not saved

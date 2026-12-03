@@ -549,6 +549,7 @@ async def drive_save_original(
         private_key = await load_private_key(
             await user_get_private_key(user["user_id"]),
             item.encryption_password or "",
+            user_id=user["user_id"],
         )
     except Exception:
         return _error("Wrong encryption password.", 403, "invalid")

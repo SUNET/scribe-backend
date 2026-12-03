@@ -66,6 +66,7 @@ from routers.transcriber import router as transcriber_router
 from routers.user import router as user_router
 from routers.videostream import router as videostream_router
 
+from utils.crypto import is_legacy_private_key_pem, load_private_key
 from utils.log import get_logger
 from utils.validators import AuthExchangeRequest
 from utils.settings import get_settings
@@ -308,6 +309,18 @@ async def create_api_user() -> None:
             encryption_password=settings.API_PRIVATE_KEY_PASSWORD,
             encryption_settings=True,
         )
+    elif is_legacy_private_key_pem(private_key):
+        # The password is known here, unlike a user's, so the key is brought
+        # to the current format now. Every worker runs this at startup; the
+        # update only lands if the key is still the one read, so one wins.
+        try:
+            await load_private_key(
+                private_key,
+                settings.API_PRIVATE_KEY_PASSWORD,
+                user_id=user["user_id"],
+            )
+        except Exception as e:
+            log.warning(f"Could not upgrade the api_user private key: {e}")
 
 
 @app.get("/api/auth")

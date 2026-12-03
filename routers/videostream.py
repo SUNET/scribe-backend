@@ -61,7 +61,7 @@ async def get_video_stream(
     if item.encryption_password != "" and item.encryption_password is not None:
         private_key = await user_get_private_key(user["user_id"])
         private_key = await load_private_key(
-            private_key, item.encryption_password
+            private_key, item.encryption_password, user_id=user["user_id"]
         )
         file_path = Path(api_file_storage_dir) / user["user_id"] / f"{job_id}.mp4.enc"
         encrypted_media = True

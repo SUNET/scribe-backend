@@ -15,7 +15,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import asyncio
 from auth.oidc import get_current_user
 from db.announcement import announcement_get_active
 from db.user import (
@@ -27,7 +26,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from utils.log import get_logger
 from utils.settings import get_settings
-from utils.crypto import validate_private_key_password
+from utils.crypto import load_private_key
 from utils.validators import UserUpdateRequest
 
 log = get_logger()
@@ -92,8 +91,10 @@ async def set_user_info(
         private_key = await user_get_private_key(user["user_id"])
 
         try:
-            await asyncio.to_thread(
-                validate_private_key_password, private_key, item.encryption_password
+            # Opens the key like every other decrypt, so a key still in the
+            # old format is upgraded here, the moment its password is proved.
+            await load_private_key(
+                private_key, item.encryption_password, user_id=user["user_id"]
             )
         except ValueError:
             log.info(

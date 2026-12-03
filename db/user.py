@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Optional
 
 from auth.client import dn_in_list
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from utils.log import get_logger
 
 from db.group import group_monthly_usage
@@ -313,6 +313,30 @@ async def user_get_private_key(user_id: str) -> Optional[str]:
     if not user or not user.get("private_key"):
         return None
     return user["private_key"].encode("utf-8")
+
+
+async def user_private_key_upgrade(user_id: str, old_pem: str, new_pem: str) -> bool:
+    """
+    Replace a user's stored private key with the same key in a newer format.
+
+    Compare-and-set on the old value: if the user has reset or replaced their
+    encryption since the key was read, nothing is written.
+
+    Returns:
+        bool: True if the row was updated.
+    """
+
+    async with get_async_session() as session:
+        result = await session.execute(
+            update(User)
+            .where(User.user_id == user_id, User.private_key == old_pem)
+            .values(private_key=new_pem)
+        )
+        await session.commit()
+
+    if result.rowcount:
+        log.info(f"Upgraded private key format for user {user_id}")
+    return bool(result.rowcount)
 
 
 async def user_get_public_key(user_id: str) -> Optional[str]:

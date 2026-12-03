@@ -126,7 +126,7 @@ async def transcribe(
         try:
             raw_private_key = await user_get_private_key(user["user_id"])
             private_key = await load_private_key(
-                raw_private_key, encryption_password
+                raw_private_key, encryption_password, user_id=user["user_id"]
             )
         except Exception:
             private_key = None
@@ -314,7 +314,9 @@ async def update_transcription_status(
         raw_private_key = await user_get_private_key(user["user_id"])
         if item.encryption_password:
             deserialized_key = await load_private_key(
-                raw_private_key, item.encryption_password
+                raw_private_key,
+                item.encryption_password,
+                user_id=user["user_id"],
             )
             filename = await asyncio.to_thread(
                 decrypt_string, deserialized_key, filename
@@ -428,7 +430,7 @@ async def get_transcription_result(
 
         try:
             deserialized_private_key = await load_private_key(
-                private_key, encryption_password
+                private_key, encryption_password, user_id=user["user_id"]
             )
         except Exception:
             encrypted_result = False
@@ -519,7 +521,7 @@ async def get_transcription_words(
 
         try:
             deserialized_private_key = await load_private_key(
-                private_key, encryption_password
+                private_key, encryption_password, user_id=user["user_id"]
             )
             content = await asyncio.to_thread(
                 decrypt_string, deserialized_private_key, content
@@ -564,6 +566,7 @@ async def get_original_recording(
         private_key = await load_private_key(
             await user_get_private_key(user["user_id"]),
             item.encryption_password or "",
+            user_id=user["user_id"],
         )
     except Exception:
         return JSONResponse(
