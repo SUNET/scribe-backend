@@ -26,6 +26,7 @@ from sqlalchemy import func, select, update
 from utils.log import get_logger
 
 from db.group import group_monthly_usage
+from db.job import job_remove
 from db.models import (
     Customer,
     Group,
@@ -513,6 +514,8 @@ async def user_update(
         if not user:
             return {}
 
+        jobs_to_remove: list[str] = []
+
         # Not last_login: this is called for the worker's transcribed
         # seconds and for admin changes, neither of which is the user
         # signing in.  That is set by user_create(login=True).
@@ -590,16 +593,15 @@ async def user_update(
             user.private_key = None
             user.public_key = None
 
-            # Remove all files encrypted with the previous key
+            # Remove all files encrypted with the previous key.  Only noted
+            # here: job_remove() writes in a session of its own, which on a
+            # database with one writer at a time (SQLite) waits for this
+            # session's lock until it times out.  They are removed once this
+            # session has committed.
             job_result = await session.execute(
-                select(Job).where(Job.user_id == user.user_id)
+                select(Job.uuid).where(Job.user_id == user.user_id)
             )
-            jobs = job_result.scalars().all()
-
-            for job in jobs:
-                from db.job import job_remove
-
-                await job_remove(job.uuid)
+            jobs_to_remove = list(job_result.scalars().all())
 
         if email:
             log.info(f"Updating email for user {user.user_id} to {email}")
@@ -624,7 +626,21 @@ async def user_update(
             + f"active={user.active}, admin={user.admin}",
         )
 
-        return user.as_dict() if user else {}
+        updated = user.as_dict() if user else {}
+
+    # The session has committed: the keys are gone, so what was encrypted with
+    # them can go too.  One that fails is logged and left to the cleanup of old
+    # jobs, so that the reset itself is not undone half way.
+    for uuid in jobs_to_remove:
+        try:
+            await job_remove(uuid)
+        except Exception:
+            log.error(
+                f"Could not remove job {uuid} after resetting encryption",
+                exc_info=True,
+            )
+
+    return updated
 
 
 async def user_get_email(user_id: str) -> Optional[str]:
