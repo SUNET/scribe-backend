@@ -15,10 +15,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import fcntl
-import os
 import httpx
-import tempfile
+import threading
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -66,6 +64,7 @@ from routers.transcriber import router as transcriber_router
 from routers.user import router as user_router
 from routers.videostream import router as videostream_router
 
+from utils.leader import LeaderElection
 from utils.log import get_logger
 from utils.validators import AuthExchangeRequest
 from utils.settings import get_settings
@@ -79,8 +78,7 @@ settings = get_settings()
 log = get_logger()
 
 scheduler = None
-scheduler_worker = False
-scheduler_lock = None
+scheduler_guard = threading.Lock()
 
 log.info(f"Starting API: {settings.API_TITLE} {settings.API_VERSION}")
 
@@ -148,23 +146,52 @@ app.add_middleware(
 )
 
 
+def start_scheduler() -> None:
+    """
+    Start the cron scheduler. Called when this worker becomes the leader.
+    """
+
+    global scheduler
+
+    with scheduler_guard:
+        if scheduler is not None:
+            return
+
+        scheduler = BackgroundScheduler()
+        scheduler.add_job(
+            send_weekly_usage_reports,
+            CronTrigger(day_of_week="mon", hour=6, minute=0),
+            id="send_weekly_usage_reports",
+            replace_existing=True,
+        )
+        scheduler.start()
+
+
+def stop_scheduler() -> None:
+    """
+    Stop the cron scheduler. Called when this worker stops being the leader.
+    """
+
+    global scheduler
+
+    with scheduler_guard:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
+            scheduler = None
+
+
+# Exactly one worker across all processes and pods runs the background jobs;
+# see utils/leader.py.
+leader = LeaderElection(on_acquire=start_scheduler, on_release=stop_scheduler)
+
+
 @app.on_event("startup")
-def acquire_scheduler_lock() -> None:
+def elect_leader() -> None:
     """
-    Try to become the scheduler worker via a file lock (post-fork).
+    Take part in the election for the background jobs (post-fork).
     """
 
-    global scheduler_worker, scheduler_lock
-
-    lock_path = os.path.join(tempfile.gettempdir(), "transcribe_scheduler.lock")
-
-    try:
-        scheduler_lock = open(lock_path, "w")
-        fcntl.flock(scheduler_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        scheduler_worker = True
-        log.info("This worker acquired the scheduler lock.")
-    except OSError:
-        log.info("Another worker holds the scheduler lock.")
+    leader.start()
 
 
 # Map (method, route_pattern) to action names for analytics.
@@ -514,7 +541,7 @@ def remove_old_jobs() -> None:
         None
     """
 
-    if not scheduler_worker:
+    if not leader.is_leader():
         return
 
     job_cleanup()
@@ -530,7 +557,7 @@ def remove_abandoned_recordings() -> None:
         None
     """
 
-    if not scheduler_worker:
+    if not leader.is_leader():
         return
 
     removed = recordings.sweep(settings.RECORDING_ABANDON_HOURS * 3600)
@@ -552,7 +579,7 @@ async def remove_expired_auth_handoffs() -> None:
         None
     """
 
-    if not scheduler_worker:
+    if not leader.is_leader():
         return
 
     await handoff_cleanup()
@@ -571,7 +598,7 @@ async def revoke_idle_drive_connections() -> None:
         None
     """
 
-    if not scheduler_worker:
+    if not leader.is_leader():
         return
 
     for connection in await drive_take_expired():
@@ -592,7 +619,7 @@ def check_quota_alerts_task() -> None:
         None
     """
 
-    if not scheduler_worker:
+    if not leader.is_leader():
         return
 
     check_quota_alerts()
@@ -608,24 +635,6 @@ async def seed_onboarding_attributes_on_startup() -> None:
     await seed_default_attributes()
 
 
-@app.on_event("startup")
-def start_scheduler() -> None:
-    global scheduler
-
-    if not scheduler_worker:
-        return
-
-    scheduler = BackgroundScheduler()
-    scheduler.add_job(
-        send_weekly_usage_reports,
-        CronTrigger(day_of_week="mon", hour=6, minute=0),
-        id="send_weekly_usage_reports",
-        replace_existing=True,
-    )
-    scheduler.start()
-
-
 @app.on_event("shutdown")
-def stop_scheduler() -> None:
-    if scheduler:
-        scheduler.shutdown(wait=False)
+def resign_leader() -> None:
+    leader.stop()

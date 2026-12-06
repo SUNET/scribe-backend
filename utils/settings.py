@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     # complete set of credentials.
     AUTH_HANDOFF_TTL_SECONDS: int = 60
 
+    # Which worker runs the background jobs (utils/leader.py). The id keys a
+    # PostgreSQL advisory lock, which is per database, so it only needs
+    # changing if two installations share one.
+    LEADER_LOCK_ID: int = 0x5C21BE5C21BE
+    # How often a worker that is not the leader tries again, and so how long
+    # a successor takes to step in after the leader is gone.
+    LEADER_RETRY_SECONDS: float = 15.0
+
     # Crypto configuration.
     CRYPTO_KEY_SIZE: int = 4096
     CRYPTO_CHUNK_SIZE: int = (
