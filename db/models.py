@@ -186,9 +186,7 @@ class JobResult(SQLModel, table=True):
     """
 
     __tablename__ = "job_results"
-    __table_args__ = (
-        Index("ix_job_results_job_id_user_id", "job_id", "user_id"),
-    )
+    __table_args__ = (Index("ix_job_results_job_id_user_id", "job_id", "user_id"),)
 
     id: Optional[int] = Field(default=None, primary_key=True, description="Primary key")
     job_id: str = Field(
@@ -306,7 +304,8 @@ class Job(SQLModel, table=True):
         description="Last updated timestamp",
     )
     deletion_date: datetime = Field(
-        default_factory=lambda: datetime.now(UTC).replace(tzinfo=None) + timedelta(days=7),
+        default_factory=lambda: datetime.now(UTC).replace(tzinfo=None)
+        + timedelta(days=7),
         description="Date when the job will be deleted",
     )
     language: str = Field(default="Swedish", description="Language used for the job")
@@ -434,7 +433,8 @@ class User(SQLModel, table=True):
     )
     last_login: datetime = Field(
         default_factory=lambda: datetime.now(UTC).replace(tzinfo=None),
-        description="Last login timestamp",
+        index=True,
+        description="Last login timestamp (naive UTC)",
     )
     active: bool = Field(
         default=False,
@@ -510,7 +510,9 @@ class User(SQLModel, table=True):
             "bofh": self.bofh,
             "email": self.email,
             "encryption_settings": self.encryption_settings,
-            "last_login": str(self.last_login),
+            "last_login": (
+                self.last_login.isoformat() + "Z" if self.last_login else None
+            ),
             "deleted": self.deleted,
             "manually_activated": self.manually_activated,
             "manually_deactivated": self.manually_deactivated,
@@ -761,7 +763,12 @@ class NotificationsSent(SQLModel, table=True):
 
     __tablename__ = "notifications_sent"
     __table_args__ = (
-        Index("ix_notifications_sent_user_id_uuid_type", "user_id", "uuid", "notification_type"),
+        Index(
+            "ix_notifications_sent_user_id_uuid_type",
+            "user_id",
+            "uuid",
+            "notification_type",
+        ),
     )
 
     id: Optional[int] = Field(default=None, primary_key=True, description="Primary key")
@@ -853,7 +860,8 @@ class AttributeRule(SQLModel, table=True):
     )
     attribute_value: str = Field(description="Value to compare against")
     created_at: datetime = Field(
-        default_factory=lambda: datetime.now(UTC).replace(tzinfo=None), description="Creation timestamp"
+        default_factory=lambda: datetime.now(UTC).replace(tzinfo=None),
+        description="Creation timestamp",
     )
     enabled: bool = Field(
         default=True, description="Whether this rule is currently active"
@@ -924,9 +932,7 @@ class OnboardingAttribute(SQLModel, table=True):
     __tablename__ = "onboarding_attributes"
 
     id: Optional[int] = Field(default=None, primary_key=True, description="Primary key")
-    name: str = Field(
-        index=True, unique=True, description="Attribute friendly name"
-    )
+    name: str = Field(index=True, unique=True, description="Attribute friendly name")
     description: str = Field(default="", description="Human-readable description")
     example: str = Field(default="", description="Example value")
 
@@ -989,7 +995,9 @@ class Announcement(SQLModel, table=True):
         return {
             "id": self.id,
             "message": self.message,
-            "severity": self.severity.value if hasattr(self.severity, "value") else (self.severity or "info"),
+            "severity": self.severity.value
+            if hasattr(self.severity, "value")
+            else (self.severity or "info"),
             "starts_at": str(self.starts_at) if self.starts_at else None,
             "ends_at": str(self.ends_at) if self.ends_at else None,
             "enabled": self.enabled,
